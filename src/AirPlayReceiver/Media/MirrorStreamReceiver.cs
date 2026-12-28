@@ -1,3 +1,4 @@
+using AirPlayReceiver.Rendering;
 using AirPlayReceiver.Services;
 using System;
 using System.Net;
@@ -36,6 +37,21 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
     private bool                _firstFrameLogged;
     private byte[]?             _spsPps;   // cached Annex-B SPS+PPS, prepended to each IDR
 
+    // ── Pipeline heartbeat ────────────────────────────────────────────────────
+    // Counters behind the 5-second "[Pipeline]" summary line — one glance
+    // diagnoses a black screen: rx=0 → stream never arrived (firewall);
+    // rejected≈rx → wrong decryption key; submitted>0 but decoded=0 → decoder
+    // problem; decoded>0 but presented=0 → renderer problem.
+    // Incremented with Interlocked: AcceptLoopAsync spawns a receive loop per
+    // accepted connection, so a second (unexpected but unprevented) connection
+    // would otherwise race these writes and lose increments.
+    private int    _framesReceived;   // type-0 video payloads seen
+    private int    _framesRejected;   // failed the AVCC walk after decrypt (key mismatch)
+    private int    _framesSubmitted;  // handed to the decoder
+    private long   _decodedBase;      // VideoDecoder.DecodedFrames at Start()
+    private long   _presentedBase;    // VideoPresenter.PresentedFrames at Start()
+    private Timer? _heartbeat;
+
     /// <summary>The TCP port the OS assigned; returned to iOS in the SETUP response.</summary>
     public int Port { get; private set; }
 
@@ -53,13 +69,25 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
 
-        System.Diagnostics.Debug.WriteLine(
-            $"[Mirror] Listening for video on TCP {Port} (decrypt={_crypto is not null}, decode={_decoder is not null})");
+        Log.Info("Mirror", $"Listening for video on TCP {Port} (decrypt={_crypto is not null}, decode={_decoder is not null})");
+
+        // Emit a pipeline summary every 5 seconds while the session is live.
+        _decodedBase   = VideoDecoder.DecodedFrames;
+        _presentedBase = VideoPresenter.PresentedFrames;
+        _heartbeat     = new Timer(_ => LogHeartbeat(),
+                                   null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+
         _acceptLoop = AcceptLoopAsync(_cts.Token);
     }
 
     public async Task StopAsync()
     {
+        _heartbeat?.Dispose();
+        _heartbeat = null;
+        // Final summary so sessions shorter than the timer period still leave
+        // one [Pipeline] line in the log.
+        LogHeartbeat();
+
         _cts?.Cancel();
         _listener?.Stop();
         if (_acceptLoop is not null)
@@ -67,7 +95,16 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
             try { await _acceptLoop.ConfigureAwait(false); }
             catch (Exception ex) when (ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
         }
-        System.Diagnostics.Debug.WriteLine("[Mirror] Stopped.");
+        Log.Info("Mirror", "Stopped.");
+    }
+
+    private void LogHeartbeat()
+    {
+        long decoded   = VideoDecoder.DecodedFrames     - _decodedBase;
+        long presented = VideoPresenter.PresentedFrames - _presentedBase;
+        Log.Info("Pipeline",
+            $"rx={_framesReceived} rejected={_framesRejected} submitted={_framesSubmitted} " +
+            $"decoded={decoded} presented={presented} decrypt={(_crypto is not null ? "yes" : "no")} (5s)");
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();
@@ -85,7 +122,7 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
             catch (SocketException) { break; }
             catch (ObjectDisposedException) { break; }
 
-            System.Diagnostics.Debug.WriteLine($"[Mirror] Video connection from {client.Client.RemoteEndPoint}");
+            Log.Info("Mirror", $"Video connection from {client.Client.RemoteEndPoint}");
             _ = ReceiveLoopAsync(client, ct);
         }
     }
@@ -105,7 +142,7 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
 
                 if (payloadLength < 0 || payloadLength > 16 * 1024 * 1024)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[Mirror] Bogus payload length {payloadLength}; dropping connection");
+                    Log.Error("Mirror", $"Bogus payload length {payloadLength}; dropping connection");
                     break;
                 }
 
@@ -122,7 +159,7 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException)
         {
-            System.Diagnostics.Debug.WriteLine($"[Mirror] Video connection ended: {ex.Message}");
+            Log.Info("Mirror", $"Video connection ended: {ex.Message}");
         }
         finally
         {
@@ -134,6 +171,7 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
 
     private void HandleVideoFrame(byte[] payload)
     {
+        Interlocked.Increment(ref _framesReceived);
         if (payload.Length == 0) return;
 
         _crypto?.Decrypt(payload, payload.Length);
@@ -142,7 +180,12 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
         if (!ConvertAvccToAnnexBInPlace(payload))
         {
             // Malformed after decryption almost always means the key is wrong.
-            System.Diagnostics.Debug.WriteLine("[Mirror] video frame not valid AVCC after decrypt (key mismatch?)");
+            // Log the first occurrence loudly, then just count: the [Pipeline]
+            // heartbeat reports the running rejected total every 5 seconds.
+            if (Interlocked.Increment(ref _framesRejected) == 1)
+                Log.Error("Mirror",
+                    "video frame not valid AVCC after decrypt (key mismatch?) — " +
+                    "suppressing per-frame logs; watch rejected= in [Pipeline]");
             return;
         }
 
@@ -151,8 +194,7 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
         if (!_firstFrameLogged)
         {
             _firstFrameLogged = true;
-            System.Diagnostics.Debug.WriteLine(
-                $"[Mirror] first video frame decrypted OK ({payload.Length}B, first NAL type={firstNalType}) — decryption works");
+            Log.Info("Mirror", $"first video frame decrypted OK ({payload.Length}B, first NAL type={firstNalType}) — decryption works");
         }
 
         // Prepend the cached SPS/PPS to every IDR keyframe (NAL type 5). The decoder
@@ -167,7 +209,11 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
             Buffer.BlockCopy(payload, 0, toDecode, _spsPps.Length, payload.Length);
         }
 
-        _decoder?.SubmitPacket(toDecode);
+        if (_decoder is not null)
+        {
+            _decoder.SubmitPacket(toDecode);
+            Interlocked.Increment(ref _framesSubmitted);
+        }
     }
 
     private static bool ConvertAvccToAnnexBInPlace(byte[] buf)
@@ -197,7 +243,7 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
             int numPpsOff = spsOff + spsLen;
             int ppsLen = (p[numPpsOff + 1] << 8) | p[numPpsOff + 2];
             int ppsOff = numPpsOff + 3;
-            if (ppsOff + ppsLen > p.Length) { System.Diagnostics.Debug.WriteLine("[Mirror] malformed avcC config"); return; }
+            if (ppsOff + ppsLen > p.Length) { Log.Warn("Mirror", "malformed avcC config"); return; }
 
             byte[] annexB = new byte[4 + spsLen + 4 + ppsLen];
             int o = 0;
@@ -210,11 +256,11 @@ public sealed class MirrorStreamReceiver : IAsyncDisposable
             // instead of submitting them as a standalone packet — a packet that contains
             // only SPS/PPS and no slice makes the decoder return INVALIDDATA.
             _spsPps = annexB;
-            System.Diagnostics.Debug.WriteLine($"[Mirror] codec config: SPS={spsLen}B PPS={ppsLen}B (cached for keyframes)");
+            Log.Info("Mirror", $"codec config: SPS={spsLen}B PPS={ppsLen}B (cached for keyframes)");
         }
         catch (IndexOutOfRangeException)
         {
-            System.Diagnostics.Debug.WriteLine("[Mirror] malformed avcC config");
+            Log.Warn("Mirror", "malformed avcC config");
         }
     }
 

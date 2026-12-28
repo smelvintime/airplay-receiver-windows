@@ -1,3 +1,4 @@
+using AirPlayReceiver.Services;
 using FFmpeg.AutoGen;
 using Microsoft.UI.Xaml.Controls;
 using SharpDX;
@@ -65,6 +66,14 @@ public sealed unsafe class VideoPresenter : IDisposable
     private int  _frameHeight;
     private long _presentCount;    // frames presented, for periodic progress logging
     private bool _active = true;   // when false, drop frames and keep the surface black
+
+    // App-wide presented-frame total, read by the pipeline heartbeat
+    // (MirrorStreamReceiver) and MainWindow's no-video watchdog. One presenter
+    // instance per app run, so a static is the least invasive wiring.
+    private static long s_presentedFrames;
+
+    /// <summary>Total video frames presented since app start (all sessions).</summary>
+    public static long PresentedFrames => System.Threading.Interlocked.Read(ref s_presentedFrames);
 
     // ── Initialisation ────────────────────────────────────────────────────────
 
@@ -150,7 +159,7 @@ public sealed unsafe class VideoPresenter : IDisposable
         panel.SizeChanged += (_, e) =>
             Resize((int)e.NewSize.Width, (int)e.NewSize.Height);
 
-        System.Diagnostics.Debug.WriteLine($"[Renderer] Initialized {_swapChainWidth}×{_swapChainHeight}");
+        Log.Info("Renderer", $"Initialized {_swapChainWidth}×{_swapChainHeight}");
     }
 
     // ── Frame presentation ────────────────────────────────────────────────────
@@ -211,6 +220,9 @@ public sealed unsafe class VideoPresenter : IDisposable
 
             _swapChain.Present(1, PresentFlags.None);
 
+            System.Threading.Interlocked.Increment(ref s_presentedFrames);
+            // Debug-only: the 5s [Pipeline] heartbeat reports presented counts in
+            // Release; never do file IO inside the render lock.
             if (++_presentCount % 60 == 0)
                 System.Diagnostics.Debug.WriteLine($"[Renderer] presented {_presentCount} frames ({w}×{h})");
         }
@@ -268,7 +280,7 @@ public sealed unsafe class VideoPresenter : IDisposable
             _rotDirty = true;
         }
 
-        System.Diagnostics.Debug.WriteLine($"[Renderer] display rotation = {rot}°");
+        Log.Info("Renderer", $"display rotation = {rot}°");
     }
 
     // ── Resize ────────────────────────────────────────────────────────────────
@@ -294,7 +306,7 @@ public sealed unsafe class VideoPresenter : IDisposable
             _context.Rasterizer.SetViewport(0, 0, width, height);
         }
 
-        System.Diagnostics.Debug.WriteLine($"[Renderer] Resized to {width}×{height}");
+        Log.Info("Renderer", $"Resized to {width}×{height}");
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -349,7 +361,7 @@ public sealed unsafe class VideoPresenter : IDisposable
         _frameWidth  = width;
         _frameHeight = height;
 
-        System.Diagnostics.Debug.WriteLine($"[Renderer] NV12 textures {width}×{height}");
+        Log.Info("Renderer", $"NV12 textures {width}×{height}");
     }
 
     private void CompileShaders()

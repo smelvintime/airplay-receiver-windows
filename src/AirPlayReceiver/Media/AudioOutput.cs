@@ -1,3 +1,4 @@
+using AirPlayReceiver.Services;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using System;
@@ -69,7 +70,7 @@ public sealed class AudioOutput : IDisposable
         _device.Init(_buffer);
         _device.Volume = _volume;   // honour any volume set before Start()
         // Don't call Play() yet — we gate on _preFillBytes in Enqueue().
-        System.Diagnostics.Debug.WriteLine($"[Audio] WASAPI output started ({DeviceSampleRate}/2 float, 50ms latency)");
+        Log.Info("Audio", $"WASAPI output started ({DeviceSampleRate}/2 float, 50ms latency)");
     }
 
     /// <summary>Queues a decoded PCM frame for playback. Thread-safe.</summary>
@@ -94,8 +95,19 @@ public sealed class AudioOutput : IDisposable
         {
             _playing = true;
             _device?.Play();
-            System.Diagnostics.Debug.WriteLine("[Audio] pre-fill reached — playback started");
+            Log.Info("Audio", "pre-fill reached — playback started");
         }
+    }
+
+    /// <summary>
+    /// Discards everything still queued. Used by the AirPlay Video route on a
+    /// seek: without it the pre-seek audio keeps playing for up to a second and
+    /// drags the audio clock backwards, so video waits for a position the stream
+    /// has already left.
+    /// </summary>
+    public void Clear()
+    {
+        _buffer?.ClearBuffer();
     }
 
     public void Dispose()
