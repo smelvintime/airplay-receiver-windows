@@ -78,7 +78,7 @@ public sealed class RtpReceiver : IAsyncDisposable
     public Task StartAsync()
     {
         _cts      = new CancellationTokenSource();
-        _udpData  = new UdpClient(VideoDataPort);
+        _udpData  = DualStackSockets.CreateUdpClient(VideoDataPort);
 
         Log.Info("RTP", $"Listening on UDP {VideoDataPort}");
 

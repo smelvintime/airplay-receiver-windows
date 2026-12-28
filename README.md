@@ -34,40 +34,71 @@ Moving the demuxer to its own thread is the fix and is not done yet.
 
 ## Download and run
 
-> **⚠️ Skip the old 1.0.0 and 1.1.0 releases.** They contain a stale,
-> hand-built `AirPlayReceiverSetup.exe` that shipped without the video decoder
-> DLLs — it installs fine but mirrors only a black screen. Download
-> `AirPlayReceiver-win-x64.zip` from the **newest** release instead.
+> **⚠️ Skip the old 1.0.0 and 1.1.0 releases.** Their `AirPlayReceiverSetup.exe`
+> was built by hand without the video decoder DLLs, so it installs fine but
+> mirrors only a black screen. Use a release newer than 1.1.0. If there isn't one
+> yet, use a workflow build (see "If a release is missing a download" below) or
+> build from source.
 
-1. Go to the [**Releases** page](../../releases) and download
-   `AirPlayReceiver-win-x64.zip` from the newest release. (Ignore any release
-   that only offers `AirPlayReceiverSetup.exe` — see the warning above.)
-2. Right-click the zip → **Extract All**.
-3. Open the extracted folder and run **`AirPlayReceiver.exe`**.
-4. Windows SmartScreen will warn that the app is unrecognized (it isn't code
+Go to the [**Releases** page](../../releases), pick the newest release, and take
+either download — they're the same app:
+
+- **`AirPlayReceiverSetup.exe`** — the installer. **Recommended:** it adds a
+  Start-menu entry and an uninstaller, and pre-approves the receiver in Windows
+  Firewall so there's no prompt to get wrong. Needs admin rights.
+- **`AirPlayReceiver-win-x64.zip`** — portable, no install. Right-click →
+  **Extract All**, then run **`AirPlayReceiver.exe`** from the extracted folder
+  (don't run it from inside the zip). No .NET install needed — it's
+  self-contained.
+
+Then:
+
+1. Windows SmartScreen will warn that the app is unrecognized (it isn't code
    signed). Click **More info** → **Run anyway**.
-5. Windows Firewall will prompt on first launch — **allow access on Private
-   networks**. The receiver needs UDP 5353, TCP 7000, and UDP 7011, and it
-   won't be discoverable if you decline.
-6. On your iPhone: open Control Center → **Screen Mirroring** → pick your PC.
-   For video or a photo, use the AirPlay button inside the app instead.
+2. **Zip only:** Windows Firewall prompts on first launch — **allow access on
+   Private networks**. The receiver listens on UDP 5353 (discovery), TCP 7000
+   (control), and UDP 7011 (video), plus a few per-session ports. It won't be
+   discoverable if you decline. The installer sets these rules up for you.
+3. On your iPhone: open Control Center → **Screen Mirroring** → pick your PC.
+   Not sure which entry is yours? The receiver window shows the exact name it
+   advertises ("Discoverable in Screen Mirroring as …"). For video or a photo,
+   use the AirPlay button inside the app instead.
 
-No installer and no .NET install are needed — the zip is self-contained. Press
-**F11** or double-click the window to toggle fullscreen.
+Press **F11** or double-click the window to toggle fullscreen.
 
-### If there are no releases yet
+### If a release is missing a download
 
-Every run of the build workflow also leaves a downloadable zip attached to it:
-open the [**Actions** tab](../../actions/workflows/release.yml), click the most
-recent successful run, and grab `AirPlayReceiver-win-x64` under **Artifacts**.
+Every run of the build workflow leaves both files attached to it: open the
+[**Actions** tab](../../actions/workflows/release.yml), click the most recent
+successful run, and grab `AirPlayReceiver-win-x64` under **Artifacts**.
 (Downloading Actions artifacts requires being signed in to GitHub.)
 
 ## Requirements
 
 - Windows 10 version 1809 (build 17763) or newer, **64-bit (x64 only)**
-- The PC and the iPhone/iPad on the **same Wi-Fi network and subnet**
-- The release zip already bundles the native **FFmpeg 7.x** DLLs it needs.
+- The PC and the iPhone/iPad on the **same network and subnet** (see below)
+- The installer and the release zip both bundle the native **FFmpeg 7.x** DLLs the app needs.
   Building from source means supplying them yourself — see [BUILD.md](BUILD.md).
+
+## How devices connect
+
+AirPlay runs over your local IP network — there is no Bluetooth involved, so
+the PC needs no Bluetooth hardware and pairing happens automatically over the
+network. Any of these setups work:
+
+- **Wi-Fi** — PC and iPhone on the same Wi-Fi network (the usual setup).
+- **Ethernet** — the PC can be wired to the same router the iPhone's Wi-Fi
+  hangs off; wired + wireless on one subnet is fine.
+- **Windows Mobile Hotspot** — no router? Turn on **Settings → Network &
+  internet → Mobile hotspot** on the PC and join the iPhone to it. The
+  receiver listens on the hotspot adapter too.
+
+The receiver accepts connections over both **IPv4 and IPv6** on every network
+adapter. Discovery uses mDNS/Bonjour (UDP 5353), control uses Apple's RTSP
+dialect (TCP 7000), and the media streams follow on ports negotiated per
+session. Apple's Bluetooth-assisted "peer-to-peer AirPlay" (mirroring without
+a shared network, as an Apple TV can) relies on Apple-proprietary hardware
+support and is not possible on a Windows PC.
 
 ## Troubleshooting
 
@@ -98,9 +129,9 @@ path of the log file.
 
 | Symptom | Fix |
 |---------|-----|
-| PC doesn't appear under Screen Mirroring | Same Wi-Fi network? Firewall allowed for Private networks? Some guest/corporate networks block mDNS between devices. |
+| PC doesn't appear under Screen Mirroring | Same network and subnet? Firewall allowed for Private networks? Some guest/corporate networks block mDNS between devices — the Mobile Hotspot setup above sidesteps that. |
 | "Windows protected your PC" | SmartScreen — click **More info** → **Run anyway**. |
-| App closes right away | Check that you extracted the whole zip rather than running the exe from inside it. |
+| App closes right away | If you used the zip, check that you extracted the whole thing rather than running the exe from inside it. |
 | Connects, but the window stays black | Read the log as above — the `[Pipeline]` line names the failing stage. |
 | A video from Netflix / Disney+ / Prime / Apple TV won't start | Expected: FairPlay DRM, which cannot be played on a non-Apple receiver. |
 | A YouTube video won't start | Live streams aren't supported. Try an uploaded video. |
@@ -114,12 +145,20 @@ together.
 
 ## Releasing
 
-Pushing a version tag — either `v1.2.3` or bare `1.2.3` — builds the app and
-publishes a release with the zip attached:
+Pushing a version tag builds the app and publishes a release with both
+`AirPlayReceiverSetup.exe` and `AirPlayReceiver-win-x64.zip` attached. Both
+`v`-prefixed and bare tags work (existing releases use the bare form):
 
 ```
-git tag v0.1.0
-git push origin v0.1.0
+git tag 1.2.0
+git push origin 1.2.0
 ```
 
-The same workflow can be run manually from the Actions tab.
+The tag name becomes the installer's version in Programs & Features. If a
+release for the tag already exists, the workflow adds the files to it instead of
+creating a new one. The same workflow can also be run manually from the Actions
+tab.
+
+The installer is built with [Inno Setup](https://jrsoftware.org/isinfo.php) from
+[`installer/AirPlayReceiver.iss`](installer/AirPlayReceiver.iss) — see
+[BUILD.md](BUILD.md) to build it locally.

@@ -27,7 +27,7 @@ To enable decoding:
 
 1. Download an `ffmpeg-n7.1.x-...-win64-gpl-shared-7.1` zip from
    <https://github.com/BtbN/FFmpeg-Builds/releases> (any release whose asset
-   name starts with `ffmpeg-n7.1`).
+   name starts with `ffmpeg-n7.1`; an 8.x build will not work, see below).
 2. Copy these DLLs from the zip's `bin/` folder into
    `src/AirPlayReceiver/native/x64/`:
    `avcodec-61.dll`, `avdevice-61.dll`, `avfilter-10.dll`, `avformat-61.dll`,
@@ -122,12 +122,36 @@ playlist, and fetches the rewritten playlists back out of the loopback
 
 CI (`.github/workflows/ci.yml`) only compiles — the harnesses are run locally.
 
+## 8. Building the installer (optional)
+
+Releases ship `AirPlayReceiverSetup.exe`, built from
+[`installer/AirPlayReceiver.iss`](installer/AirPlayReceiver.iss) with
+[Inno Setup 6](https://jrsoftware.org/isdl.php). CI does this automatically on a
+version tag; to reproduce it locally, publish the app and then compile the
+script:
+
+```
+dotnet publish src/AirPlayReceiver/AirPlayReceiver.csproj -c Release -r win-x64 ^
+  --self-contained true -p:Platform=x64 -p:WindowsPackageType=None -o publish
+
+iscc /DAppVersion=1.2.0 installer\AirPlayReceiver.iss
+```
+
+That writes `AirPlayReceiverSetup.exe` to the repository root. The script takes
+optional `/DPublishDir=` and `/DOutputDir=` defines if your paths differ.
+
+The installer requires admin rights: it installs to Program Files and adds the
+inbound Windows Firewall rules for the receiver, so users don't have to answer
+the firewall prompt. Uninstalling removes those rules and the launch-at-sign-in
+entry.
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---------|-----|
 | Build error: platform `Any CPU` not supported | Switch the platform dropdown to **x64**. |
 | `DllNotFoundException` for `avcodec-61` at runtime | Add the FFmpeg DLLs (step 2); they must end up in `native\x64\` next to the exe in the build output. Also check you grabbed a 7.x build — 8.x DLLs (`avcodec-62`) and 6.x DLLs (`avcodec-60`) won't resolve. |
+| `iscc` not recognised | Install [Inno Setup 6](https://jrsoftware.org/isdl.php) and add its folder (e.g. `C:\Program Files (x86)\Inno Setup 6`) to `PATH`. |
 | Device doesn't appear in iPhone Screen Mirroring | Confirm both devices are on the same subnet and the firewall prompt was allowed for Private networks. |
 | App closes immediately | Run with the debugger (F5) and check the Output window for the startup exception. |
 | Session connects but the window is black | Open this run's log and read the `[Pipeline]` line (§6). |
